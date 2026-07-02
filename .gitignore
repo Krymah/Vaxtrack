@@ -1,0 +1,3 @@
+includes/mail.local.php
+logs/*.log
+storage/sessions/*

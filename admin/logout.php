@@ -1,0 +1,6 @@
+<?php
+// admin/logout.php
+require_once '../includes/config.php';
+session_destroy();
+header('Location: index.php?logout=success');
+exit;
