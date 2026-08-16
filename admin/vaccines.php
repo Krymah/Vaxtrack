@@ -11,6 +11,21 @@ if (!isset($_SESSION['admin_logged_in']) || $_SESSION['admin_logged_in'] !== tru
 
 $db = Database::getInstance()->getConnection();
 
+function resolveVaccineName($selectedName, $customName) {
+    $selectedName = trim((string) $selectedName);
+    $customName = trim((string) $customName);
+
+    if ($selectedName === 'custom' && $customName !== '') {
+        return $customName;
+    }
+
+    if ($selectedName !== '') {
+        return $selectedName;
+    }
+
+    return $customName;
+}
+
 // Define allowed vaccine names
 $ALLOWED_VACCINES = ['BCG', 'DPT', 'OPV', 'Hepatitis B', 'Measles'];
 
@@ -20,15 +35,15 @@ $error = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($_POST['add_vaccine'])) {
-        $name = trim($_POST['name']);
+        $selected_name = trim($_POST['name'] ?? '');
+        $custom_name = trim($_POST['custom_name'] ?? '');
+        $name = resolveVaccineName($selected_name, $custom_name);
         $doses_required = intval($_POST['doses_required']);
         $stock = intval($_POST['stock']);
         $description = trim($_POST['description']);
         
         if (empty($name)) {
-            $error = "Please select a vaccine.";
-        } elseif (!in_array($name, $ALLOWED_VACCINES)) {
-            $error = "Invalid vaccine name. Allowed vaccines: " . implode(', ', $ALLOWED_VACCINES);
+            $error = "Please enter a vaccine name.";
         } else {
             $check = $db->prepare("SELECT id FROM vaccines WHERE name = ?");
             $check->bind_param("s", $name);
@@ -49,15 +64,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
     if (isset($_POST['edit_vaccine'])) {
         $id = intval($_POST['id']);
-        $name = trim($_POST['name']);
+        $selected_name = trim($_POST['name'] ?? '');
+        $custom_name = trim($_POST['custom_name'] ?? '');
+        $name = resolveVaccineName($selected_name, $custom_name);
         $doses_required = intval($_POST['doses_required']);
         $stock = intval($_POST['stock']);
         $description = trim($_POST['description']);
         
         if (empty($name)) {
-            $error = "Please select a vaccine.";
-        } elseif (!in_array($name, $ALLOWED_VACCINES)) {
-            $error = "Invalid vaccine name. Allowed vaccines: " . implode(', ', $ALLOWED_VACCINES);
+            $error = "Please enter a vaccine name.";
         } else {
             $check = $db->prepare("SELECT id FROM vaccines WHERE name = ? AND id != ?");
             $check->bind_param("si", $name, $id);
@@ -870,15 +885,21 @@ $global_out_of_stock = $db->query("SELECT COUNT(*) as count FROM vaccines WHERE 
             <div class="modal-body">
                 <div class="field">
                     <label>Vaccine Name *</label>
-                    <select name="name" required>
+                    <select name="name" id="add_name" required>
                         <option value="">— Select Vaccine —</option>
                         <option value="BCG">BCG (Bacillus Calmette-Guérin)</option>
                         <option value="DPT">DPT (Diphtheria, Pertussis, Tetanus)</option>
                         <option value="OPV">OPV (Oral Polio Vaccine)</option>
                         <option value="Hepatitis B">Hepatitis B</option>
                         <option value="Measles">Measles</option>
+                        <option value="custom">Custom / Upcoming Vaccine</option>
                     </select>
-                    <small>Only these vaccines are allowed in the system.</small>
+                    <small>Select a standard vaccine or use the custom field for upcoming vaccines.</small>
+                </div>
+                <div class="field" id="customNameField" style="display:none;">
+                    <label>Custom Vaccine Name *</label>
+                    <input type="text" name="custom_name" id="add_custom_name" placeholder="e.g. COVID-19, RSV, Flu" />
+                    <small>Use this for upcoming or non-standard vaccines.</small>
                 </div>
                 <div class="field">
                     <label>Doses Required *</label>
@@ -922,8 +943,14 @@ $global_out_of_stock = $db->query("SELECT COUNT(*) as count FROM vaccines WHERE 
                         <option value="OPV">OPV (Oral Polio Vaccine)</option>
                         <option value="Hepatitis B">Hepatitis B</option>
                         <option value="Measles">Measles</option>
+                        <option value="custom">Custom / Upcoming Vaccine</option>
                     </select>
-                    <small>Only these vaccines are allowed in the system.</small>
+                    <small>Select a standard vaccine or use the custom field for upcoming vaccines.</small>
+                </div>
+                <div class="field" id="editCustomNameField" style="display:none;">
+                    <label>Custom Vaccine Name *</label>
+                    <input type="text" name="custom_name" id="edit_custom_name" placeholder="e.g. COVID-19, RSV, Flu" />
+                    <small>Use this for upcoming or non-standard vaccines.</small>
                 </div>
                 <div class="field">
                     <label>Doses Required *</label>
@@ -1008,12 +1035,36 @@ document.addEventListener('keydown', function(e){
     if(e.key==='Escape'){ const o=document.querySelector('.modal-overlay.open'); if(o) closeModal(o.id); }
 });
 
+function toggleCustomName(selectId, inputId, fieldId){
+    const select = document.getElementById(selectId);
+    const input = document.getElementById(inputId);
+    const field = document.getElementById(fieldId);
+    const isCustom = select && select.value === 'custom';
+
+    if (field) {
+        field.style.display = isCustom ? 'block' : 'none';
+    }
+
+    if (input) {
+        input.required = isCustom;
+        if (!isCustom) {
+            input.value = '';
+        }
+    }
+}
+
 function openEditModal(id, name, doses, stock, desc){
+    const standardNames = ['BCG', 'DPT', 'OPV', 'Hepatitis B', 'Measles'];
+    const editName = document.getElementById('edit_name');
+    const editCustomName = document.getElementById('edit_custom_name');
+
     document.getElementById('edit_id').value = id;
-    document.getElementById('edit_name').value = name;
+    editName.value = standardNames.includes(name) ? name : 'custom';
+    editCustomName.value = standardNames.includes(name) ? '' : name;
     document.getElementById('edit_doses').value = doses;
     document.getElementById('edit_stock').value = stock;
     document.getElementById('edit_desc').value = desc;
+    toggleCustomName('edit_name', 'edit_custom_name', 'editCustomNameField');
     openModal('editModal');
 }
 
@@ -1030,6 +1081,18 @@ function openDeleteModal(id, name){
     document.getElementById('confirmDeleteBtn').href = '?delete=' + id;
     openModal('deleteModal');
 }
+
+document.getElementById('add_name')?.addEventListener('change', function(){
+    toggleCustomName('add_name', 'add_custom_name', 'customNameField');
+});
+
+document.getElementById('edit_name')?.addEventListener('change', function(){
+    toggleCustomName('edit_name', 'edit_custom_name', 'editCustomNameField');
+});
+
+toggleCustomName('add_name', 'add_custom_name', 'customNameField');
+
+toggleCustomName('edit_name', 'edit_custom_name', 'editCustomNameField');
 
 // Auto-hide success messages
 setTimeout(function(){

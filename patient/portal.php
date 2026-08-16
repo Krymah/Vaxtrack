@@ -174,7 +174,7 @@ $logout_success = isset($_GET['logged_out']);
 <html lang="en">
 <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=yes, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#00C9A7" />
@@ -187,6 +187,34 @@ $logout_success = isset($_GET['logged_out']);
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="https://accounts.google.com/gsi/client" async defer></script>
     <style>
+        /* ── Disable text selection and right-click context menu ── */
+        * {
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            -khtml-user-select: none;
+            -moz-user-select: none;
+            -ms-user-select: none;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Allow text selection in input fields */
+        input, textarea, [contenteditable="true"] {
+            -webkit-user-select: text;
+            -khtml-user-select: text;
+            -moz-user-select: text;
+            -ms-user-select: text;
+            user-select: text;
+        }
+
+        /* Prevent zoom on iOS */
+        @supports (-webkit-touch-callout: none) {
+            body {
+                -webkit-text-size-adjust: 100% !important;
+                text-size-adjust: 100% !important;
+            }
+        }
+
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
         :root {
@@ -211,6 +239,14 @@ $logout_success = isset($_GET['logged_out']);
             font-weight: 400;
             overflow-x: hidden;
             -webkit-tap-highlight-color: transparent;
+            /* Prevent zoom on double-tap for iOS */
+            touch-action: manipulation;
+        }
+
+        /* Prevent pinch zoom on iOS */
+        body {
+            touch-action: pan-x pan-y;
+            -webkit-touch-callout: none;
         }
 
         .page {
@@ -1078,6 +1114,52 @@ $logout_success = isset($_GET['logged_out']);
 </div>
 
 <script>
+// ── Disable right-click context menu ──
+document.addEventListener('contextmenu', function(e) {
+    e.preventDefault();
+    return false;
+});
+
+// ── Disable keyboard shortcuts that could zoom ──
+document.addEventListener('keydown', function(e) {
+    // Ctrl + Plus/Minus/0 (Zoom)
+    if (e.ctrlKey && (e.key === '+' || e.key === '-' || e.key === '0' || e.key === '=')) {
+        e.preventDefault();
+        return false;
+    }
+    // Ctrl + Mouse wheel zoom is prevented by CSS touch-action
+    // Cmd + Plus/Minus on Mac
+    if (e.metaKey && (e.key === '+' || e.key === '-' || e.key === '0' || e.key === '=')) {
+        e.preventDefault();
+        return false;
+    }
+});
+
+// ── Prevent pinch zoom on touch devices ──
+document.addEventListener('touchmove', function(e) {
+    if (e.touches && e.touches.length >= 2) {
+        e.preventDefault();
+    }
+}, { passive: false });
+
+// ── Also prevent zoom via double-tap ──
+let lastTouchEnd = 0;
+document.addEventListener('touchend', function(e) {
+    const now = Date.now();
+    if (now - lastTouchEnd <= 300) {
+        e.preventDefault();
+    }
+    lastTouchEnd = now;
+}, false);
+
+// ── Prevent Ctrl+Wheel zoom ──
+document.addEventListener('wheel', function(e) {
+    if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        return false;
+    }
+}, { passive: false });
+
 window.handleGoogleSignIn = async function (response) {
     if (!response || !response.credential) {
         Swal.fire({ icon: 'error', title: 'Google Sign-In Failed', text: 'No credential received from Google.', confirmButtonColor: '#FF4D6D' });

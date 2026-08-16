@@ -81,7 +81,9 @@ function getVaccineIdByName(mysqli $db, string $name): ?int {
 }
 
 function patientCanRequest(mysqli $db, int $patient_id): bool {
-    $stmt = $db->prepare("SELECT id FROM patient_requests WHERE patient_id = ? AND status IN ('pending', 'approved') LIMIT 1");
+    $stmt = $db->prepare(
+        "SELECT id FROM patient_requests WHERE patient_id = ? AND status IN ('pending', 'approved') LIMIT 1"
+    );
     $stmt->bind_param('i', $patient_id);
     $stmt->execute();
     return $stmt->get_result()->num_rows === 0;
@@ -137,7 +139,7 @@ function syncPatientRequests(mysqli $db, int $patient_id, array $requests): arra
             continue;
         }
 
-        $check = $db->prepare('SELECT id, status FROM patient_requests WHERE patient_id = ? AND vaccine = ? AND dose = ? AND request_date = ?');
+        $check = $db->prepare("SELECT id, status FROM patient_requests WHERE patient_id = ? AND vaccine = ? AND dose = ? AND request_date = ? AND status IN ('pending', 'approved')");
         $check->bind_param('isss', $patient_id, $vaccine, $dose, $request_date);
         $check->execute();
         $existing = $check->get_result()->fetch_assoc();
@@ -221,14 +223,27 @@ switch ($action) {
             ], 400);
         }
 
-        $result = syncPatientRequests($db, $patient_id, [$data]);
+        $db->begin_transaction();
+        try {
+            reactivatePatientFromArchive($db, $patient_id);
+            $result = syncPatientRequests($db, $patient_id, [$data]);
 
-        if ($result['synced'] > 0) {
+            if ($result['synced'] > 0) {
+                $db->commit();
+                jsonResponse([
+                    'success' => true,
+                    'message' => 'Request submitted successfully',
+                    'synced' => $result['synced'],
+                ]);
+            }
+
+            $db->rollback();
+        } catch (Exception $e) {
+            $db->rollback();
             jsonResponse([
-                'success' => true,
-                'message' => 'Request submitted successfully',
-                'synced' => $result['synced'],
-            ]);
+                'success' => false,
+                'message' => 'Failed to submit request',
+            ], 500);
         }
 
         jsonResponse([

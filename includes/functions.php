@@ -674,6 +674,13 @@ function ensurePatientExtraColumns(mysqli $db): void {
     }
 }
 
+function reactivatePatientFromArchive(mysqli $db, int $patient_id): bool {
+    ensurePatientExtraColumns($db);
+    $stmt = $db->prepare("UPDATE patients SET archived_to_schedule = 0, archived_at = NULL WHERE id = ? AND archived_to_schedule = 1");
+    $stmt->bind_param("i", $patient_id);
+    return $stmt->execute();
+}
+
 function archivePatientToSchedule(mysqli $db, int $patient_id, int $vaccine_id): bool {
     ensurePatientExtraColumns($db);
 

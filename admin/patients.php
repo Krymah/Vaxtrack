@@ -27,35 +27,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_SERVER['HTTP_X_REQUESTED_WI
                 $history = getPatientVaccinationHistory($db, $patient_id);
                 $response = ['success' => true, 'history' => $history];
             }
+        } elseif ($action === 'get_archived_record') {
+            $patient_id = intval($_POST['patient_id'] ?? 0);
+            if ($patient_id <= 0) {
+                $response = ['success' => false, 'message' => 'Invalid patient ID'];
+            } else {
+                $history = getPatientVaccinationHistory($db, $patient_id);
+                $patient_stmt = $db->prepare("SELECT id, name, phone, email, age, archived_to_schedule, archived_at FROM patients WHERE id = ?");
+                $patient_stmt->bind_param("i", $patient_id);
+                $patient_stmt->execute();
+                $patient = $patient_stmt->get_result()->fetch_assoc();
+
+                $request_stmt = $db->prepare("SELECT id, vaccine, dose, status, admin_note, request_date, scheduled_date, administered_date FROM patient_requests WHERE patient_id = ? ORDER BY created_at DESC LIMIT 1");
+                $request_stmt->bind_param("i", $patient_id);
+                $request_stmt->execute();
+                $request = $request_stmt->get_result()->fetch_assoc();
+
+                $response = [
+                    'success' => true,
+                    'archive' => [
+                        'patient' => $patient,
+                        'history' => $history,
+                        'request' => $request,
+                        'summary' => 'Archived from Patient Management after Clear Records.'
+                    ]
+                ];
+            }
         } elseif ($action === 'delete_patient') {
             $id = intval($_POST['id'] ?? 0);
             if ($id <= 0) {
                 $response = ['success' => false, 'message' => 'Invalid patient ID'];
             } else {
-                // Keep patient account, but clear dashboard/request records so they can request again.
+                // Move the patient's records into the schedule archive and close the request so they no longer appear as active.
                 $db->begin_transaction();
                 try {
-                    $delVaccines = $db->prepare("DELETE FROM patient_vaccines WHERE patient_id = ?");
-                    $delVaccines->bind_param("i", $id);
-                    $delVaccines->execute();
+                    $archiveVaccines = $db->prepare("UPDATE patient_vaccines SET status = 'completed' WHERE patient_id = ?");
+                    $archiveVaccines->bind_param("i", $id);
+                    $archiveVaccines->execute();
 
-                    $delSchedules = $db->prepare("DELETE FROM schedules WHERE patient_id = ?");
-                    $delSchedules->bind_param("i", $id);
-                    $delSchedules->execute();
+                    $archiveSchedules = $db->prepare("UPDATE schedules SET status = 'completed' WHERE patient_id = ?");
+                    $archiveSchedules->bind_param("i", $id);
+                    $archiveSchedules->execute();
 
-                    $delRequests = $db->prepare("DELETE FROM patient_requests WHERE patient_id = ?");
-                    $delRequests->bind_param("i", $id);
-                    $delRequests->execute();
+                    $archiveRequests = $db->prepare("UPDATE patient_requests SET status = 'completed', admin_note = 'Cleared and archived', updated_at = NOW() WHERE patient_id = ?");
+                    $archiveRequests->bind_param("i", $id);
+                    $archiveRequests->execute();
 
-                    $resetArchive = $db->prepare("UPDATE patients SET archived_to_schedule = 0, archived_at = NULL WHERE id = ?");
-                    $resetArchive->bind_param("i", $id);
-                    $resetArchive->execute();
+                    $archivePatient = $db->prepare("UPDATE patients SET archived_to_schedule = 1, archived_at = NOW() WHERE id = ?");
+                    $archivePatient->bind_param("i", $id);
+                    $archivePatient->execute();
 
                     $db->commit();
-                    $response = ['success' => true, 'message' => 'Patient dashboard records deleted. Patient can request again.'];
+                    $response = ['success' => true, 'message' => 'Patient records archived to Schedule and removed from active management.'];
                 } catch (Exception $e) {
                     $db->rollback();
-                    $response = ['success' => false, 'message' => 'Failed to delete patient dashboard records'];
+                    $response = ['success' => false, 'message' => 'Failed to archive patient records'];
                 }
             }
         } elseif ($action === 'get_patient') {
@@ -172,6 +198,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_SERVER['HTTP_X_REQUESTED_WI
                     $upd = $db->prepare("UPDATE patient_requests SET status = 'approved', linked_vaccine_id = NULLIF(?, 0), admin_note = 'Request accepted by admin', updated_at = NOW() WHERE id = ?");
                     $upd->bind_param("ii", $vaccine_id, $request_id);
                     if ($upd->execute()) {
+                        reactivatePatientFromArchive($db, (int) $request['patient_id']);
                         $response = ['success' => true, 'message' => 'Request accepted successfully', 'vaccine_id' => $vaccine_id];
                     } else {
                         $response = ['success' => false, 'message' => 'Failed to accept request'];
@@ -484,7 +511,14 @@ $sql = "SELECT
         FROM patients p
         LEFT JOIN patient_vaccines pv ON p.id = pv.patient_id
         LEFT JOIN vaccines v ON pv.vaccine_id = v.id
-        WHERE (p.archived_to_schedule IS NULL OR p.archived_to_schedule = 0)
+        WHERE (
+            p.archived_to_schedule IS NULL
+            OR p.archived_to_schedule = 0
+            OR EXISTS (
+                SELECT 1 FROM patient_requests pr
+                WHERE pr.patient_id = p.id AND pr.status IN ('pending', 'approved')
+            )
+        )
         GROUP BY p.id
         ORDER BY p.created_at DESC";
 $result = $db->query($sql);
@@ -1343,14 +1377,8 @@ $patients_with_due = count(array_filter($patients, fn($p) => !empty($p['next_due
                         </td>
                         <td>
                             <div class="action-buttons">
-                                <button class="btn-action btn-history" onclick="viewVaccinationHistory(<?= $p['id'] ?>, '<?= htmlspecialchars(addslashes($p['name'])) ?>')" title="Vaccination History">
-                                    <i class="bi bi-file-medical"></i> History
-                                </button>
                                 <button class="btn-action btn-vaccine" onclick="manageVaccines(<?= $p['id'] ?>, '<?= htmlspecialchars(addslashes($p['name'])) ?>')">
                                     <i class="bi bi-shield-plus"></i> Doses
-                                </button>
-                                <button class="btn-action btn-edit" onclick="editPatient(<?= $p['id'] ?>)">
-                                    <i class="bi bi-pencil"></i>
                                 </button>
                                 <button class="btn-action btn-delete" onclick="openDeleteModal(<?= $p['id'] ?>, '<?= htmlspecialchars(addslashes($p['name'])) ?>')">
                                     <i class="bi bi-trash"></i> Clear Records
@@ -1375,7 +1403,7 @@ $patients_with_due = count(array_filter($patients, fn($p) => !empty($p['next_due
 <!-- Toast container -->
 <div class="toast-container" id="toastContainer"></div>
 
-<!-- ── PATIENT MODAL (Add / Edit) ── -->
+<!-- ── ADD PATIENT MODAL ── -->
 <div id="patientModal" class="modal-overlay">
     <div class="modal">
         <div class="modal-head">
@@ -1494,23 +1522,6 @@ $patients_with_due = count(array_filter($patients, fn($p) => !empty($p['next_due
     </div>
 </div>
 
-<!-- ── VACCINATION HISTORY MODAL ── -->
-<div id="historyModal" class="modal-overlay">
-    <div class="modal modal-lg">
-        <div class="modal-head">
-            <span class="modal-title"><i class="bi bi-file-medical" style="color:var(--purple);"></i> Vaccination History — <span id="historyPatientName" style="color:var(--teal);"></span></span>
-            <button class="modal-close" onclick="closeModal('historyModal')"><i class="bi bi-x"></i></button>
-        </div>
-        <div class="modal-body" id="historyModalBody">
-            <div class="no-vaccine-msg"><i class="bi bi-hourglass-split"></i> Loading history...</div>
-        </div>
-        <div class="modal-footer">
-            <button class="btn-secondary" onclick="closeModal('historyModal')">Close</button>
-            <a href="schedule.php" class="btn-primary" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;"><i class="bi bi-calendar-check"></i> View in Schedule</a>
-        </div>
-    </div>
-</div>
-
 <!-- ── TRANSFER COMPLETE MODAL ── -->
 <div id="transferModal" class="modal-overlay">
     <div class="modal modal-lg">
@@ -1541,7 +1552,7 @@ $patients_with_due = count(array_filter($patients, fn($p) => !empty($p['next_due
         </div>
         <div class="modal-body">
             <p>Are you sure you want to delete dashboard records for <strong id="deletePatientName" style="color:var(--white);"></strong>?</p>
-            <p style="color:var(--red);font-size:13px;margin-top:8px;">This will clear their vaccine records, schedules, and requests from patient dashboard. The patient account stays, and they can request again.</p>
+            <p style="color:var(--red);font-size:13px;margin-top:8px;">This will archive their vaccination records into the Schedule page and remove them from active patient management. The patient can submit a new vaccine request from their dashboard afterward.</p>
         </div>
         <div class="modal-footer">
             <button class="btn-secondary" onclick="closeModal('deleteModal')">Cancel</button>
@@ -1626,26 +1637,6 @@ function renderHistoryHtml(history) {
     return html;
 }
 
-function viewVaccinationHistory(patientId, patientName) {
-    document.getElementById('historyPatientName').textContent = patientName;
-    document.getElementById('historyModalBody').innerHTML = '<div class="no-vaccine-msg"><i class="bi bi-hourglass-split"></i> Loading history...</div>';
-    openModal('historyModal');
-
-    fetch(window.location.href, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest'},
-        body: `action=get_vaccination_history&patient_id=${patientId}`
-    }).then(r => r.json()).then(res => {
-        if (res.success) {
-            document.getElementById('historyModalBody').innerHTML = renderHistoryHtml(res.history);
-        } else {
-            document.getElementById('historyModalBody').innerHTML = '<div class="no-vaccine-msg"><i class="bi bi-exclamation-circle"></i> ' + escapeHtml(res.message || 'Failed to load history') + '</div>';
-        }
-    }).catch(() => {
-        document.getElementById('historyModalBody').innerHTML = '<div class="no-vaccine-msg"><i class="bi bi-exclamation-circle"></i> Error loading history</div>';
-    });
-}
-
 function showTransferCompleteModal(res) {
     const name = res.history && res.history.patient ? res.history.patient.name : document.getElementById('patientName').textContent;
     document.getElementById('transferPatientName').textContent = name;
@@ -1660,7 +1651,7 @@ function closeTransferModal() {
     location.reload();
 }
 
-// ── Add / Edit Patient ──
+// ── Add Patient ──
 function openAddModal(){
     document.getElementById('patient_id').value = '';
     document.getElementById('name').value = '';
@@ -1671,27 +1662,6 @@ function openAddModal(){
     document.querySelectorAll('.field-error').forEach(e=>e.style.display='none');
     document.getElementById('patientModalTitle').innerHTML = '<i class="bi bi-person-plus" style="color:var(--teal);"></i> Add New Patient';
     openModal('patientModal');
-}
-
-function editPatient(id){
-    fetch(window.location.href, {
-        method:'POST',
-        headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'XMLHttpRequest'},
-        body:`action=get_patient&id=${id}`
-    }).then(r=>r.json()).then(res=>{
-        if(res.success && res.patient){
-            const p = res.patient;
-            document.getElementById('patient_id').value = p.id;
-            document.getElementById('name').value = p.name;
-            document.getElementById('age').value = p.age;
-            document.getElementById('phone').value = p.phone;
-            document.getElementById('email').value = p.email || '';
-            document.getElementById('address').value = p.address || '';
-            document.querySelectorAll('.field-error').forEach(e=>e.style.display='none');
-            document.getElementById('patientModalTitle').innerHTML = '<i class="bi bi-pencil" style="color:var(--amber);"></i> Edit Patient';
-            openModal('patientModal');
-        } else { showToast('Error loading patient data','error'); }
-    }).catch(()=>showToast('Error loading patient data','error'));
 }
 
 function savePatient(){
@@ -1763,18 +1733,29 @@ let pendingScheduleContext = null;
 
 function renderPatientRequests(requests, allVaccines) {
     const container = document.getElementById('patientRequestsList');
-    const relevant = (requests || []).filter(r => r.status === 'pending' || r.status === 'approved' || r.status === 'completed');
-    if (!relevant.length) {
+    const statusOrder = { pending: 0, approved: 1, completed: 2 };
+    const relevant = (requests || [])
+        .filter(r => r.status === 'pending' || r.status === 'approved' || r.status === 'completed')
+        .sort((a, b) => {
+            const byStatus = (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9);
+            if (byStatus !== 0) return byStatus;
+            return String(b.request_date || '').localeCompare(String(a.request_date || ''));
+        });
+    const hasActive = relevant.some(r => r.status === 'pending' || r.status === 'approved');
+    const display = hasActive
+        ? relevant.filter(r => r.status === 'pending' || r.status === 'approved')
+        : relevant.slice(0, 3);
+    if (!display.length) {
         container.innerHTML = '<div class="no-vaccine-msg"><i class="bi bi-inbox"></i> No active requests</div>';
         return;
     }
 
     let html = '';
-    relevant.forEach(req => {
+    display.forEach(req => {
         const isPending = req.status === 'pending';
         const isCompleted = req.status === 'completed';
         let cardClass = isPending ? '' : (isCompleted ? 'completed' : 'approved');
-        let statusLabel = isPending ? 'Pending' : (isCompleted ? '✓ Completed' : 'Approved');
+        let statusLabel = isPending ? 'Pending' : (isCompleted ? 'Completed' : 'Accepted');
         
         html += `<div class="request-card ${cardClass}">
             <div class="request-card-head">

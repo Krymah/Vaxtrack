@@ -12,6 +12,21 @@ if (!isset($_SESSION['admin_logged_in']) || $_SESSION['admin_logged_in'] !== tru
 $db = Database::getInstance()->getConnection();
 ensurePatientExtraColumns($db);
 
+function getScheduleStatusLabel($status) {
+    $status = strtolower((string) $status);
+    switch ($status) {
+        case 'approved':
+            return 'Accepted';
+        case 'completed':
+            return 'Completed';
+        case 'rejected':
+            return 'Rejected';
+        case 'pending':
+        default:
+            return 'Pending';
+    }
+}
+
 // Get filter parameters
 $search = $_GET['search'] ?? '';
 $vaccine_filter = $_GET['vaccine'] ?? '';
@@ -54,6 +69,59 @@ if (!empty($params)) {
 }
 $stmt->execute();
 $records = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+
+$request_stmt = $db->query("SELECT pr.id AS request_id, pr.patient_id, pr.vaccine, pr.dose, pr.request_date, pr.scheduled_date, pr.status, pr.administered_date, p.name AS patient_name, p.phone AS patient_phone, p.email AS patient_email, p.archived_to_schedule, p.archived_at FROM patient_requests pr JOIN patients p ON pr.patient_id = p.id WHERE pr.status IN ('pending','approved','completed') ORDER BY pr.created_at DESC");
+if ($request_stmt) {
+    while ($row = $request_stmt->fetch_assoc()) {
+        $records[] = [
+            'id' => $row['request_id'],
+            'patient_id' => (int) $row['patient_id'],
+            'dose_number' => 0,
+            'administered_date' => $row['administered_date'] ?? $row['request_date'],
+            'next_dose_date' => $row['scheduled_date'],
+            'status' => $row['status'],
+            'patient_name' => $row['patient_name'],
+            'patient_phone' => $row['patient_phone'],
+            'patient_email' => $row['patient_email'],
+            'archived_to_schedule' => $row['archived_to_schedule'],
+            'archived_at' => $row['archived_at'],
+            'vaccine_name' => $row['vaccine'],
+            'vaccine_id' => null,
+            'upcoming_schedule' => $row['scheduled_date'],
+            'schedule_status' => null,
+            'record_type' => 'request',
+            'row_kind' => 'pending_request'
+        ];
+    }
+}
+
+$archive_patients = [];
+$archive_patient_stmt = $db->query("SELECT id, name, phone, email, archived_at FROM patients WHERE archived_to_schedule = 1 ORDER BY archived_at DESC, id DESC");
+if ($archive_patient_stmt) {
+    while ($archive_row = $archive_patient_stmt->fetch_assoc()) {
+        $archive_patients[] = [
+            'patient_id' => (int) $archive_row['id'],
+            'patient_name' => $archive_row['name'],
+            'patient_phone' => $archive_row['phone'] ?? '',
+            'patient_email' => $archive_row['email'] ?? '',
+            'archived_at' => $archive_row['archived_at'] ?? null,
+        ];
+    }
+}
+
+if (empty($archive_patients)) {
+    foreach ($records as $rec) {
+        if (!empty($rec['archived_to_schedule'])) {
+            $archive_patients[] = [
+                'patient_id' => (int) ($rec['patient_id'] ?? 0),
+                'patient_name' => $rec['patient_name'] ?? 'Patient',
+                'patient_phone' => $rec['patient_phone'] ?? '',
+                'patient_email' => $rec['patient_email'] ?? '',
+                'archived_at' => $rec['archived_at'] ?? null,
+            ];
+        }
+    }
+}
 
 $vaccines_list = $db->query("SELECT id, name FROM vaccines ORDER BY name")->fetch_all(MYSQLI_ASSOC);
 
@@ -377,8 +445,11 @@ $archived_count = $db->query("SELECT COUNT(*) as c FROM patients WHERE archived_
         .btn-edit { background: var(--blue-dim); color: var(--blue); }
         .btn-delete { background: var(--red-dim); color: var(--red); }
         .btn-status { background: var(--amber-dim); color: var(--amber); }
-        .btn-history { background: var(--purple-dim); color: var(--purple); padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; border: none; cursor: pointer; font-family: 'DM Sans', sans-serif; }
+        .btn-history { background: linear-gradient(135deg, var(--purple) 0%, #7C3AED 100%); color: white; padding: 8px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; border: 1px solid rgba(255,255,255,0.12); cursor: pointer; font-family: 'DM Sans', sans-serif; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 100px; box-shadow: 0 8px 20px rgba(168,85,247,0.22); }
+        .btn-history:hover { opacity: 0.96; transform: translateY(-1px); }
+        .status-neutral { background: rgba(255,255,255,0.06); color: var(--muted); }
         .archived-tag { font-size: 10px; color: var(--green); background: var(--green-dim); padding: 2px 8px; border-radius: 20px; margin-left: 6px; }
+        .pending-account-tag { font-size: 10px; color: var(--amber); background: var(--amber-dim); padding: 2px 8px; border-radius: 20px; margin-left: 6px; display: inline-block; }
         .history-patient-info { background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 13px; }
         .history-vaccine-block { background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
         .history-vaccine-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
@@ -560,7 +631,7 @@ $archived_count = $db->query("SELECT COUNT(*) as c FROM patients WHERE archived_
     <!-- Page Title -->
     <div class="page-title">
         <h1>📋 Vaccination Records</h1>
-        <p>View all administered doses and completed vaccination records transferred from Patient Management.</p>
+        <p>View vaccination records and pending accounts, with archive details available separately for cleared patients.</p>
     </div>
 
     <!-- Stats -->
@@ -595,6 +666,9 @@ $archived_count = $db->query("SELECT COUNT(*) as c FROM patients WHERE archived_
             <input type="text" name="search" placeholder="Search patient..." value="<?= htmlspecialchars($search) ?>" style="flex:2; min-width:140px;">
             <button type="submit" class="btn-filter">Filter</button>
             <a href="schedule.php" class="btn-reset">Reset</a>
+            <button type="button" class="btn-history" style="min-width:200px; padding:10px 14px; margin-left:auto;" onclick="openArchiveListModal()">
+                <i class="bi bi-archive"></i> Archive Records<?= $archived_count > 0 ? ' (' . (int) $archived_count . ')' : '' ?>
+            </button>
         </form>
     </div>
 
@@ -616,22 +690,27 @@ $archived_count = $db->query("SELECT COUNT(*) as c FROM patients WHERE archived_
                         <th>Administered</th>
                         <th>Next Dose</th>
                         <th>Status</th>
-                        <th>History</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php
-                    $shownHistory = [];
                     foreach ($records as $rec):
-                        $dn = (int) $rec['dose_number'];
-                        $dose_label = $dn === 1 ? '1st Dose' : ($dn === 2 ? '2nd Dose' : ($dn === 3 ? '3rd Dose' : $dn . 'th Dose'));
+                        $dn = (int) ($rec['dose_number'] ?? 0);
+                        $dose_label = $dn > 0 ? ($dn === 1 ? '1st Dose' : ($dn === 2 ? '2nd Dose' : ($dn === 3 ? '3rd Dose' : $dn . 'th Dose'))) : htmlspecialchars($rec['dose'] ?? $rec['vaccine_name']);
                         $next_date = $rec['upcoming_schedule'] ?: $rec['next_dose_date'];
                         $pid = (int) $rec['patient_id'];
+                        $display_status = strtolower((string) ($rec['status'] ?? 'pending'));
+                        $status_class = in_array($display_status, ['pending','approved','completed','rejected'], true) ? 'status-' . $display_status : 'status-neutral';
+                        $status_label = getScheduleStatusLabel($display_status);
+                        $is_pending_account = (($rec['row_kind'] ?? '') === 'pending_request');
                     ?>
                     <tr>
                         <td><?= $rec['id'] ?></td>
                         <td>
                             <strong><?= htmlspecialchars($rec['patient_name']) ?></strong>
+                            <?php if ($is_pending_account): ?>
+                                <span class="pending-account-tag"><i class="bi bi-clock-history"></i> Pending account</span>
+                            <?php endif; ?>
                             <?php if (!empty($rec['archived_to_schedule'])): ?>
                                 <span class="archived-tag"><i class="bi bi-check-circle"></i> Transferred</span>
                             <?php endif; ?>
@@ -647,16 +726,7 @@ $archived_count = $db->query("SELECT COUNT(*) as c FROM patients WHERE archived_
                                 <span style="color:var(--muted);">Not scheduled</span>
                             <?php endif; ?>
                         </td>
-                        <td><span class="status-badge status-<?= $rec['status'] === 'completed' ? 'completed' : ($next_date ? 'approved' : 'pending') ?>"><?= ucfirst($rec['status']) ?></span></td>
-                        <td>
-                            <?php if (!isset($shownHistory[$pid])): $shownHistory[$pid] = true; ?>
-                            <button type="button" class="btn-history" onclick="viewPatientHistory(<?= $pid ?>, '<?= htmlspecialchars(addslashes($rec['patient_name'])) ?>')">
-                                <i class="bi bi-file-medical"></i> View
-                            </button>
-                            <?php else: ?>
-                            <span style="color:var(--muted);font-size:11px;">—</span>
-                            <?php endif; ?>
-                        </td>
+                        <td><span class="status-badge <?= $status_class ?>"><?= htmlspecialchars($status_label) ?></span></td>
                     </tr>
                     <?php endforeach; ?>
                 </tbody>
@@ -672,31 +742,53 @@ $archived_count = $db->query("SELECT COUNT(*) as c FROM patients WHERE archived_
 
 </div>
 
-<div id="historyModal" class="modal-overlay">
+<div id="archiveModal" class="modal-overlay">
     <div class="modal modal-lg">
         <div class="modal-head">
-            <span class="modal-title"><i class="bi bi-file-medical" style="color:var(--teal);"></i> Vaccination History — <span id="historyPatientName" style="color:var(--white);"></span></span>
-            <button class="modal-close" onclick="closeHistoryModal()"><i class="bi bi-x"></i></button>
+            <span class="modal-title"><i class="bi bi-archive" style="color:var(--purple);"></i> Archived Record — <span id="archivePatientName" style="color:var(--white);"></span></span>
+            <button class="modal-close" onclick="closeArchiveModal()"><i class="bi bi-x"></i></button>
         </div>
-        <div class="modal-body" id="historyModalBody">
-            <div class="empty-state" style="padding:20px;"><i class="bi bi-hourglass-split"></i><p>Loading history...</p></div>
+        <div class="modal-body" id="archiveModalBody">
+            <div class="empty-state" style="padding:20px;"><i class="bi bi-hourglass-split"></i><p>Loading archive details...</p></div>
         </div>
         <div class="modal-footer">
-            <button class="btn-secondary" onclick="closeHistoryModal()">Close</button>
+            <button class="btn-secondary" onclick="closeArchiveModal()">Close</button>
         </div>
     </div>
 </div>
 
 <script>
-function openHistoryModal(){ document.getElementById('historyModal').classList.add('open'); document.body.style.overflow='hidden'; }
-function closeHistoryModal(){ document.getElementById('historyModal').classList.remove('open'); document.body.style.overflow=''; }
+function openArchiveModal(){ document.getElementById('archiveModal').classList.add('open'); document.body.style.overflow='hidden'; }
+function closeArchiveModal(){ document.getElementById('archiveModal').classList.remove('open'); document.body.style.overflow=''; }
+function openArchiveListModal(){
+    const list = <?php echo json_encode($archive_patients); ?>;
+    const body = document.getElementById('archiveModalBody');
+    const title = document.getElementById('archivePatientName');
+    title.textContent = 'Archived Accounts';
+
+    if (!list || !list.length) {
+        body.innerHTML = '<div class="empty-state" style="padding:20px;"><i class="bi bi-inbox"></i><p>No archived accounts found.</p></div>';
+        openArchiveModal();
+        return;
+    }
+
+    let html = '<div class="history-patient-info"><strong>Archived clear records</strong><br><span style="color:var(--muted);">Select an account below to view its details.</span></div>';
+    html += '<div style="display:flex; flex-direction:column; gap:10px;">';
+    list.forEach(item => {
+        html += `<button type="button" class="btn-history" style="justify-content:flex-start; width:100%;" onclick="viewArchivedRecord(${item.patient_id}, '${item.patient_name.replace(/'/g, "\\'")}')"><i class="bi bi-person-check"></i> ${escapeHtml(item.patient_name || 'Patient')}</button>`;
+    });
+    html += '</div>';
+
+    body.innerHTML = html;
+    openArchiveModal();
+}
 
 document.addEventListener('keydown', function(e){
-    if(e.key==='Escape'){ closeHistoryModal(); }
+    if(e.key==='Escape'){ closeArchiveModal(); }
 });
 
-document.getElementById('historyModal').addEventListener('click', function(e){
-    if (e.target === this) closeHistoryModal();
+document.getElementById('archiveModal').addEventListener('click', function(e){
+    if (e.target === this) closeArchiveModal();
 });
 
 function escapeHtml(text){
@@ -712,55 +804,74 @@ function doseLabel(num) {
     return num + 'th Dose';
 }
 
-function renderHistoryHtml(history) {
-    if (!history || !history.patient) {
-        return '<div class="empty-state" style="padding:20px;"><i class="bi bi-info-circle"></i><p>No vaccination history found.</p></div>';
+function renderArchiveHtml(archive) {
+    if (!archive || !archive.patient) {
+        return '<div class="empty-state" style="padding:20px;"><i class="bi bi-info-circle"></i><p>No archive details found.</p></div>';
     }
-    const p = history.patient;
+
+    const p = archive.patient;
+    const req = archive.request || {};
+    const history = archive.history || {};
+    const patientName = escapeHtml(p.name || 'Patient');
+    const archivedDate = p.archived_at ? escapeHtml(p.archived_at) : '—';
+    const requestStatus = req.status ? escapeHtml(req.status) : 'completed';
+    const requestNote = req.admin_note ? escapeHtml(req.admin_note) : 'Cleared and archived from Patient Management';
+
     let html = `<div class="history-patient-info">
-        <strong>${escapeHtml(p.name)}</strong><br>
+        <strong>${patientName}</strong><br>
         <span style="color:var(--muted);">${escapeHtml(p.phone || '')}${p.email ? ' · ' + escapeHtml(p.email) : ''}</span>
-        ${p.archived_to_schedule ? '<br><span class="archived-tag"><i class="bi bi-check-circle"></i> Transferred from Patient Management</span>' : ''}
-        ${p.latitude && p.longitude ? `<div class="location-tag"><i class="bi bi-geo-alt-fill"></i> ${parseFloat(p.latitude).toFixed(5)}, ${parseFloat(p.longitude).toFixed(5)}</div>` : ''}
+        ${p.age ? `<br><span style="color:var(--muted);">Age: ${escapeHtml(p.age)} yrs</span>` : ''}
+        <br><span class="archived-tag"><i class="bi bi-check-circle"></i> ${escapeHtml(archive.summary || 'Archived from Patient Management')}</span>
     </div>`;
 
-    if (!history.vaccines || !history.vaccines.length) {
-        html += '<div class="empty-state" style="padding:20px;"><i class="bi bi-inbox"></i><p>No doses recorded.</p></div>';
-        return html;
+    html += `<div class="history-vaccine-block">
+        <div class="history-vaccine-head">
+            <h4><i class="bi bi-box-seam"></i> Clear Records Summary</h4>
+            <span class="status-badge status-completed">${requestStatus}</span>
+        </div>
+        <div class="history-dose-line"><span><strong style="color:var(--white);">Archived on</strong></span><span>${archivedDate}</span></div>
+        <div class="history-dose-line"><span><strong style="color:var(--white);">Request note</strong></span><span>${requestNote}</span></div>
+        <div class="history-dose-line"><span><strong style="color:var(--white);">Requested dose</strong></span><span>${req.dose ? escapeHtml(req.dose) : '—'}</span></div>
+        <div class="history-dose-line"><span><strong style="color:var(--white);">Administered</strong></span><span>${req.administered_date ? escapeHtml(req.administered_date) : '—'}</span></div>
+    </div>`;
+
+    if (history.vaccines && history.vaccines.length) {
+        history.vaccines.forEach(vac => {
+            html += `<div class="history-vaccine-block">
+                <div class="history-vaccine-head">
+                    <h4><i class="bi bi-capsule"></i> ${escapeHtml(vac.vaccine_name)}</h4>
+                    ${vac.is_complete ? '<span class="status-badge status-completed">Complete</span>' : `<span class="status-badge status-approved">${vac.doses.length}/${vac.doses_required}</span>`}
+                </div>`;
+            vac.doses.forEach(d => {
+                html += `<div class="history-dose-line">
+                    <span><strong style="color:var(--white);">${doseLabel(d.dose_number)}</strong></span>
+                    <span><i class="bi bi-calendar-check"></i> ${d.administered_date || '—'}${d.next_dose_date ? ' · Next: ' + d.next_dose_date : ''}</span>
+                </div>`;
+            });
+            html += '</div>';
+        });
+    } else {
+        html += '<div class="empty-state" style="padding:20px;"><i class="bi bi-inbox"></i><p>No archived vaccination doses found.</p></div>';
     }
 
-    history.vaccines.forEach(vac => {
-        html += `<div class="history-vaccine-block">
-            <div class="history-vaccine-head">
-                <h4><i class="bi bi-capsule"></i> ${escapeHtml(vac.vaccine_name)}</h4>
-                ${vac.is_complete ? '<span class="status-badge status-completed">Complete</span>' : `<span class="status-badge status-approved">${vac.doses.length}/${vac.doses_required}</span>`}
-            </div>`;
-        vac.doses.forEach(d => {
-            html += `<div class="history-dose-line">
-                <span><strong style="color:var(--white);">${doseLabel(d.dose_number)}</strong></span>
-                <span><i class="bi bi-calendar-check"></i> ${d.administered_date || '—'}${d.next_dose_date ? ' · Next: ' + d.next_dose_date : ''}</span>
-            </div>`;
-        });
-        html += '</div>';
-    });
     return html;
 }
 
-function viewPatientHistory(patientId, patientName) {
-    document.getElementById('historyPatientName').textContent = patientName;
-    document.getElementById('historyModalBody').innerHTML = '<div class="empty-state" style="padding:20px;"><i class="bi bi-hourglass-split"></i><p>Loading history...</p></div>';
-    openHistoryModal();
+function viewArchivedRecord(patientId, patientName) {
+    document.getElementById('archivePatientName').textContent = patientName;
+    document.getElementById('archiveModalBody').innerHTML = '<div class="empty-state" style="padding:20px;"><i class="bi bi-hourglass-split"></i><p>Loading archive details...</p></div>';
+    openArchiveModal();
 
     fetch('patients.php', {
         method: 'POST',
         headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest'},
-        body: `action=get_vaccination_history&patient_id=${patientId}`
+        body: `action=get_archived_record&patient_id=${patientId}`
     }).then(r => r.json()).then(res => {
-        document.getElementById('historyModalBody').innerHTML = res.success
-            ? renderHistoryHtml(res.history)
-            : '<div class="empty-state" style="padding:20px;"><i class="bi bi-exclamation-circle"></i><p>' + escapeHtml(res.message || 'Failed to load') + '</p></div>';
+        document.getElementById('archiveModalBody').innerHTML = res.success
+            ? renderArchiveHtml(res.archive)
+            : '<div class="empty-state" style="padding:20px;"><i class="bi bi-exclamation-circle"></i><p>' + escapeHtml(res.message || 'Failed to load archive details') + '</p></div>';
     }).catch(() => {
-        document.getElementById('historyModalBody').innerHTML = '<div class="empty-state" style="padding:20px;"><i class="bi bi-exclamation-circle"></i><p>Error loading history</p></div>';
+        document.getElementById('archiveModalBody').innerHTML = '<div class="empty-state" style="padding:20px;"><i class="bi bi-exclamation-circle"></i><p>Error loading archive details</p></div>';
     });
 }
 </script>
